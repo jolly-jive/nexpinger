@@ -224,12 +224,15 @@ defmodule NexPinger.ConsoleSubscriber do
   end
 
   # Clearing first causes flicker. Instead: cursor to top-left, overwrite,
-  # clear line ends and the rest of the screen. One write.
+  # clear lines and the rest of the screen. One write.
+  # Each line is cleared before it is written: lines fill the whole width, and "\e[K"
+  # after a character in the last column would erase that character.
   defp render_stats(state) do
     frame =
       state.statistics
       |> StatisticsView.render(state.stats_width, state.stats_height, state.offset, state.dropped)
-      |> String.replace("\r\n", "\e[K\r\n")
+      |> String.split("\r\n", trim: true)
+      |> Enum.map(&["\e[K", &1, "\r\n"])
 
     IO.write(["\e[H", frame, "\e[J"])
     %{state | stats_dirty: false}

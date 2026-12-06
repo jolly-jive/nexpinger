@@ -147,6 +147,17 @@ defmodule NexPinger.ConsoleSubscriberTest do
     refute state.render_scheduled
   end
 
+  # A full-width line followed by "\e[K" loses its last character on the screen.
+  test "clears each line before writing it, not after" do
+    {:ok, state} = ConsoleSubscriber.init(stats_size: fn -> {80, 24} end)
+
+    {{:noreply, _state}, frame} =
+      with_io(fn -> ConsoleSubscriber.handle_cast(:toggle_view, state) end)
+
+    refute frame =~ ~r/[^\nH]\e\[K/
+    assert frame =~ ~r/\e\[K[^\r\n]*P99\r\n/
+  end
+
   test "skips a scheduled render when nothing changed" do
     {:ok, state} = ConsoleSubscriber.init([])
     state = %{state | mode: :stats, render_scheduled: true}
@@ -163,7 +174,7 @@ defmodule NexPinger.ConsoleSubscriberTest do
       with_io(fn -> ConsoleSubscriber.handle_cast(:toggle_view, state) end)
 
     assert {state.stats_width, state.stats_height} == {100, 30}
-    assert frame =~ String.duplicate("-", 100) <> "\e[K\r\n"
+    assert frame =~ "\e[K" <> String.duplicate("-", 100) <> "\r\n"
     assert_receive {:check_size, ref}, 1000
     assert ref == state.size_check
   end
