@@ -39,6 +39,14 @@
 - `nexpinger.exe`: Windows 用の単体実行ファイル（Burrito）。Erlang は不要だが、Microsoft Visual C++ ランタイムが必要。初回起動時に `%APPDATA%\.burrito` 配下へ展開される
 - `nexpinger-linux-x86_64` / `nexpinger-linux-aarch64`: Linux 用の単体実行ファイル（Burrito）。Erlang は不要で、システムの glibc にも依存しない。ダウンロード後に `chmod +x` が必要。初回起動時に `~/.local/share/.burrito` 配下へ展開され、C ライブラリ（musl）を `/tmp` に置く
 
+Windows では winget でもインストールできる。`nexpinger.exe` が `nexpinger` コマンドとして入り、必要な Microsoft Visual C++ ランタイムも一緒に入る。
+
+```powershell
+winget install JollyJive.NexPinger
+```
+
+`nexpinger` コマンドは、新しく開いたターミナルから使える。最新のリリースへの更新は `winget upgrade JollyJive.NexPinger`。
+
 ## セットアップ
 
 ```bash

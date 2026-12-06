@@ -39,6 +39,14 @@ Prebuilt binaries are on [GitHub Releases](https://github.com/jolly-jive/nexping
 - `nexpinger.exe`: single Windows executable (Burrito). No Erlang needed, but needs the Microsoft Visual C++ runtime. On first run, it unpacks itself under `%APPDATA%\.burrito`
 - `nexpinger-linux-x86_64` / `nexpinger-linux-aarch64`: single Linux executables (Burrito). No Erlang needed, and no dependency on the system's glibc. Run `chmod +x` after the download. On first run, it unpacks itself under `~/.local/share/.burrito`, and puts its C library (musl) in `/tmp`
 
+On Windows, winget installs `nexpinger.exe` as the `nexpinger` command, together with the Microsoft Visual C++ runtime it needs:
+
+```powershell
+winget install JollyJive.NexPinger
+```
+
+Open a new terminal to use the `nexpinger` command. `winget upgrade JollyJive.NexPinger` updates it to the latest release.
+
 ## Setup
 
 ```bash
