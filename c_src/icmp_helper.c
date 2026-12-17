@@ -8,6 +8,12 @@
  * Reads one request per line from stdin. Each ping runs in its own thread;
  * mac is answered at once. Writes one reply per line to stdout, in completion
  * order. On stdin close, replies to pending requests, then exits.
+ *
+ * Replies go through a queue to one writer thread, so the main thread never
+ * blocks on stdout and always keeps reading stdin. Otherwise, with both pipes
+ * full, the helper waits for Erlang to read stdout while Erlang's port waits
+ * for the helper to read stdin, and that wait blocks an Erlang scheduler, so
+ * the whole VM stops.
  * Addresses are IP literals; names are not resolved.
  *
  *   Request: <id> ping <address> <timeout_ms>
@@ -30,6 +36,7 @@
 
 #include <fcntl.h>
 #include <io.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,6 +46,12 @@
 #define ID_SIZE 32
 #define COMMAND_SIZE 16
 #define ADDRESS_SIZE 256
+#define REPLY_SIZE 128
+
+struct reply {
+    struct reply *next;
+    char text[REPLY_SIZE];
+};
 
 struct request {
     char id[ID_SIZE];
@@ -46,24 +59,76 @@ struct request {
     DWORD timeout_ms;
 };
 
-static CRITICAL_SECTION output_lock;
+/* Replies waiting for the writer thread, oldest first */
+static CRITICAL_SECTION queue_lock;
+static CONDITION_VARIABLE queue_ready;
+static struct reply *queue_head = NULL;
+static struct reply *queue_tail = NULL;
+static int queue_closed = 0;
+
 static LARGE_INTEGER qpc_frequency;
 static volatile LONG active_requests = 0;
 
+/* Queues one reply line. Never blocks on stdout. */
+static void send_reply(const char *format, ...)
+{
+    struct reply *reply = (struct reply *)malloc(sizeof(struct reply));
+    va_list args;
+
+    /* Out of memory: drop it; the Elixir side times the request out */
+    if (reply == NULL)
+        return;
+
+    va_start(args, format);
+    vsnprintf(reply->text, sizeof(reply->text), format, args);
+    va_end(args);
+    reply->next = NULL;
+
+    EnterCriticalSection(&queue_lock);
+    if (queue_tail == NULL)
+        queue_head = reply;
+    else
+        queue_tail->next = reply;
+    queue_tail = reply;
+    LeaveCriticalSection(&queue_lock);
+    WakeConditionVariable(&queue_ready);
+}
+
+/* Writes queued replies to stdout until the queue is closed and empty */
+static DWORD WINAPI writer_thread(LPVOID arg)
+{
+    (void)arg;
+
+    for (;;) {
+        EnterCriticalSection(&queue_lock);
+        while (queue_head == NULL && !queue_closed)
+            SleepConditionVariableCS(&queue_ready, &queue_lock, INFINITE);
+        struct reply *batch = queue_head;
+        queue_head = NULL;
+        queue_tail = NULL;
+        LeaveCriticalSection(&queue_lock);
+
+        if (batch == NULL)
+            return 0;
+
+        while (batch != NULL) {
+            struct reply *next = batch->next;
+            fputs(batch->text, stdout);
+            free(batch);
+            batch = next;
+        }
+        fflush(stdout);
+    }
+}
+
 static void reply_ok(const char *id, double rtt_ms)
 {
-    EnterCriticalSection(&output_lock);
-    printf("%s ok %.3f\n", id, rtt_ms);
-    fflush(stdout);
-    LeaveCriticalSection(&output_lock);
+    send_reply("%s ok %.3f\n", id, rtt_ms);
 }
 
 static void reply_error(const char *id, const char *reason)
 {
-    EnterCriticalSection(&output_lock);
-    printf("%s error %s\n", id, reason);
-    fflush(stdout);
-    LeaveCriticalSection(&output_lock);
+    send_reply("%s error %s\n", id, reason);
 }
 
 static void reply_status(const char *id, DWORD status)
@@ -217,10 +282,7 @@ static void lookup_mac(const char *id, const SOCKADDR_INET *address)
              row.PhysicalAddress[1], row.PhysicalAddress[2], row.PhysicalAddress[3],
              row.PhysicalAddress[4], row.PhysicalAddress[5]);
 
-    EnterCriticalSection(&output_lock);
-    printf("%s ok %s\n", id, mac);
-    fflush(stdout);
-    LeaveCriticalSection(&output_lock);
+    send_reply("%s ok %s\n", id, mac);
 }
 
 static void start_ping(const char *id, const SOCKADDR_INET *address, unsigned long timeout_ms)
@@ -247,6 +309,7 @@ static void start_ping(const char *id, const SOCKADDR_INET *address, unsigned lo
 int main(void)
 {
     WSADATA wsa;
+    HANDLE writer;
     char line[512];
 
     _setmode(_fileno(stdin), _O_BINARY);
@@ -257,8 +320,15 @@ int main(void)
         return 1;
     }
 
-    InitializeCriticalSection(&output_lock);
+    InitializeCriticalSection(&queue_lock);
+    InitializeConditionVariable(&queue_ready);
     QueryPerformanceFrequency(&qpc_frequency);
+
+    writer = CreateThread(NULL, 0, writer_thread, NULL, 0, NULL);
+    if (writer == NULL) {
+        fprintf(stderr, "CreateThread failed\n");
+        return 1;
+    }
 
     while (fgets(line, sizeof(line), stdin) != NULL) {
         char id[ID_SIZE];
@@ -286,6 +356,15 @@ int main(void)
     /* stdin closed: reply to pending requests (up to their timeout), then exit */
     while (InterlockedCompareExchange(&active_requests, 0, 0) > 0)
         Sleep(10);
+
+    /* Let the writer flush what is queued. If Erlang closed the port, stdout is
+       broken too, so the writes fail at once instead of blocking. */
+    EnterCriticalSection(&queue_lock);
+    queue_closed = 1;
+    LeaveCriticalSection(&queue_lock);
+    WakeConditionVariable(&queue_ready);
+    WaitForSingleObject(writer, INFINITE);
+    CloseHandle(writer);
 
     return 0;
 }
